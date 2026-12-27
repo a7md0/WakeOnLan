@@ -1,7 +1,7 @@
 #include "WakeOnLan.h"
 
-WakeOnLan::WakeOnLan(WiFiUDP _udpSock) {
-	udpSock = _udpSock;
+WakeOnLan::WakeOnLan(const WiFiUDP& _udpSock) {
+	(void)_udpSock;
 }
 
 void WakeOnLan::setBroadcastAddress(IPAddress _broadcastAddress) {
@@ -21,6 +21,9 @@ IPAddress WakeOnLan::calculateBroadcastAddress(IPAddress _ipAddress, IPAddress _
 }
 
 bool WakeOnLan::stringToArray(uint8_t* _macAddress, const char* _macString) {
+	if (_macAddress == nullptr || _macString == nullptr)
+		return false;
+
 	char macFormat[23 + 1];
 	unsigned int tempMACAddress[6];
 
@@ -78,80 +81,72 @@ bool WakeOnLan::sendSecureMagicPacket(const char* _macAddress, const char* _secu
 }
 
 bool WakeOnLan::sendMagicPacket(uint8_t* pMacAddress, size_t sizeOfMacAddress, uint16_t portNum) {
-	size_t magicPacketSize = 6 + (6 * 16);  // FF*6 + MAC*16
-	uint8_t* magicPacket = new uint8_t[magicPacketSize];
+	uint8_t packet[MAGIC_PACKET_SIZE];
+	uint8_t* magicPacket = packet;
+	size_t magicPacketSize = sizeof(packet);
 
-	int sucessNum = 0;
+	if (!generateMagicPacket(magicPacket, magicPacketSize, pMacAddress, sizeOfMacAddress))
+		return false;
 
-	generateMagicPacket(magicPacket, magicPacketSize, pMacAddress, sizeOfMacAddress);
-
-	for (uint8_t i = 0; i < repeatPacket; i++) {
-		udpSock.beginPacket(broadcastAddress, portNum);
-		udpSock.write(magicPacket, magicPacketSize);
-		sucessNum += udpSock.endPacket();
-
-		if (delayPacket > 0)
-			delay(delayPacket);
-	}
-
-	delete[] magicPacket;
-
-	if (sucessNum == repeatPacket)
-		return true;
-
-	return false;
+	return sendPacket(packet, sizeof(packet), portNum);
 }
 
 bool WakeOnLan::sendSecureMagicPacket(uint8_t* pMacAddress, size_t sizeOfMacAddress, uint8_t* pSecureOn, size_t sizeOfSecureOn, uint16_t portNum) {
-	size_t magicPacketSize = 6 + (6 * 16) + 6;  // FF*6 + MAC*16 + SecureOn
-	uint8_t* magicPacket = new uint8_t[magicPacketSize];
+	uint8_t packet[SECURE_MAGIC_PACKET_SIZE];
+	uint8_t* magicPacket = packet;
+	size_t magicPacketSize = sizeof(packet);
 
-	int sucessNum = 0;
+	if (!generateSecureMagicPacket(magicPacket, magicPacketSize, pMacAddress, sizeOfMacAddress, pSecureOn, sizeOfSecureOn))
+		return false;
 
-	generateSecureMagicPacket(magicPacket, magicPacketSize, pMacAddress, sizeOfMacAddress, pSecureOn, sizeOfSecureOn);
+	return sendPacket(packet, sizeof(packet), portNum);
+}
+
+bool WakeOnLan::sendPacket(const uint8_t* packet, size_t packetSize, uint16_t portNum) {
+	int successNum = 0;
 
 	for (uint8_t i = 0; i < repeatPacket; i++) {
-		udpSock.beginPacket(broadcastAddress, portNum);
-		udpSock.write(magicPacket, magicPacketSize);
-		sucessNum += udpSock.endPacket();
+		if (udpSock.beginPacket(broadcastAddress, portNum)) {
+			size_t written = udpSock.write(packet, packetSize);
+
+			// Always end the packet, so a partial write is not left in the buffer
+			if (udpSock.endPacket() && written == packetSize)
+				successNum++;
+		}
 
 		if (delayPacket > 0)
 			delay(delayPacket);
 	}
 
-	delete[] magicPacket;
-
-	if (sucessNum == repeatPacket)
-		return true;
-
-	return false;
+	return successNum == repeatPacket;
 }
 
-void WakeOnLan::generateMagicPacket(uint8_t*& pMagicPacket, size_t& sizeOfMagicPacket, uint8_t* pMacAddress, size_t sizeOfMacAddress) {
-	uint8_t macAddress[6];
+bool WakeOnLan::generateMagicPacket(uint8_t*& pMagicPacket, size_t& sizeOfMagicPacket, uint8_t* pMacAddress, size_t sizeOfMacAddress) {
+	if (pMagicPacket == nullptr || sizeOfMagicPacket < MAGIC_PACKET_SIZE)
+		return false;
 
-	memcpy(macAddress, pMacAddress, sizeOfMacAddress);
-	memset(pMagicPacket, 0xFF, 6);
+	if (pMacAddress == nullptr || sizeOfMacAddress != MAC_SIZE)
+		return false;
 
-	for (uint8_t i = 0; i < 16; i++) {
-		uint8_t indx = (i + 1) * sizeOfMacAddress;
-		memcpy(&pMagicPacket[indx], &macAddress, sizeOfMacAddress);
-	}
+	memset(pMagicPacket, 0xFF, SYNC_SIZE);
+
+	for (size_t i = 0; i < 16; i++)
+		memcpy(&pMagicPacket[SYNC_SIZE + (i * MAC_SIZE)], pMacAddress, MAC_SIZE);
+
+	return true;
 }
 
-void WakeOnLan::generateSecureMagicPacket(uint8_t*& pMagicPacket, size_t& sizeOfMagicPacket, uint8_t* pMacAddress, size_t sizeOfMacAddress, uint8_t* pSecureOn, size_t sizeOfSecureOn) {
-	uint8_t macAddress[6];
-	uint8_t secureOn[6];
+bool WakeOnLan::generateSecureMagicPacket(uint8_t*& pMagicPacket, size_t& sizeOfMagicPacket, uint8_t* pMacAddress, size_t sizeOfMacAddress, uint8_t* pSecureOn, size_t sizeOfSecureOn) {
+	if (sizeOfMagicPacket < SECURE_MAGIC_PACKET_SIZE)
+		return false;
 
-	memcpy(macAddress, pMacAddress, sizeOfMacAddress);
-	memcpy(secureOn, pSecureOn, sizeOfSecureOn);
+	if (pSecureOn == nullptr || sizeOfSecureOn != MAC_SIZE)
+		return false;
 
-	memset(pMagicPacket, 0xFF, 6);
+	if (!generateMagicPacket(pMagicPacket, sizeOfMagicPacket, pMacAddress, sizeOfMacAddress))
+		return false;
 
-	for (uint8_t i = 0; i < 16; i++) {
-		uint8_t indx = (i + 1) * sizeOfMacAddress;
-		memcpy(&pMagicPacket[indx], &macAddress, sizeOfMacAddress);
-	}
+	memcpy(&pMagicPacket[MAGIC_PACKET_SIZE], pSecureOn, MAC_SIZE);
 
-	memcpy(&pMagicPacket[17 * sizeOfSecureOn], &secureOn, sizeOfSecureOn);
+	return true;
 }
